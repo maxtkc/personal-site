@@ -1,0 +1,56 @@
+name: Strava sync
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Scan every activity, not just the newest pages
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: strava-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet -r scripts/requirements.txt
+
+      - name: Fetch new activities
+        env:
+          STRAVA_SESSION: ${{ secrets.STRAVA_SESSION }}
+          SCAN_ALL: ${{ inputs.all && '--all' || '' }}
+        run: .venv/bin/python scripts/strava_sync.py $SCAN_ALL
+
+      - name: Commit, push and deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add content/strava static/strava/routes.geojson
+          if git diff --cached --quiet; then
+            echo "No new activities"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -s -m "Add Strava posts: $(date -u +%Y-%m-%d)"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
+          # Pushes made with the workflow token don't trigger push workflows, so deploy explicitly.
+          gh workflow run pages.yml --ref main
